@@ -1,85 +1,91 @@
 
-import sqlite3
+import os
+
+import psycopg
+from psycopg.rows import dict_row
+from dotenv import load_dotenv
+
+# Load environment variables from the local .env file
+load_dotenv()
 
 
-# Establish database connection
-def get_connection(db_path="expenses.db"):
 
-    connection = sqlite3.connect(db_path)
-    connection.row_factory = sqlite3.Row
+def get_connection():
+    """Connect using local .env or Streamlit Cloud secrets."""
 
-    return connection
+    database_url = os.getenv("DATABASE_URL")
 
+    # If the environment variable is unavailable,
+    # try Streamlit Cloud secrets.
+    if not database_url:
+        try:
+            import streamlit as st
+            database_url = st.secrets["DATABASE_URL"]
+        except Exception as error:
+            raise RuntimeError(
+                "DATABASE_URL is missing. Configure it in .env "
+                "or Streamlit Cloud Secrets."
+            ) from error
 
-# Create expenses table
-def create_table(db_path="expenses.db"):
-
-    connection = get_connection(db_path)
-
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS expenses (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            amount REAL NOT NULL,
-            category TEXT NOT NULL,
-            expense_date TEXT NOT NULL,
-            description TEXT NOT NULL
-        )
-    """)
-
-    connection.commit()
-    connection.close()
-
-
-# Add expense
-def add_expense(
-    amount,
-    category,
-    expense_date,
-    description,
-    db_path="expenses.db"
-):
-
-    connection = get_connection(db_path)
-
-    connection.execute(
-        """
-        INSERT INTO expenses
-        (amount, category, expense_date, description)
-        VALUES (?, ?, ?, ?)
-        """,
-        (amount, category, expense_date, description)
+    return psycopg.connect(
+        database_url,
+        row_factory=dict_row
     )
 
-    connection.commit()
-    connection.close()
 
 
-# Retrieve expenses
-def get_expenses(db_path="expenses.db"):
+def create_table():
+    """Create the expenses table if it doesn't exist."""
 
-    connection = get_connection(db_path)
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS expenses (
+                    id BIGSERIAL PRIMARY KEY,
+                    amount NUMERIC(10, 2) NOT NULL
+                        CHECK (amount > 0),
+                    category VARCHAR(50) NOT NULL,
+                    expense_date DATE NOT NULL,
+                    description TEXT NOT NULL
+                )
+            """)
 
-    expenses = connection.execute(
-        """
-        SELECT * FROM expenses
-        ORDER BY expense_date DESC, id DESC
-        """
-    ).fetchall()
 
-    connection.close()
+def add_expense(amount, category, expense_date, description):
+    """Insert a new expense into PostgreSQL."""
 
-    return expenses
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO expenses
+                (amount, category, expense_date, description)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (amount, category, expense_date, description)
+            )
 
 
-# Delete expense
-def delete_expense(expense_id, db_path="expenses.db"):
+def get_expenses():
+    """Retrieve all expenses, newest first."""
 
-    connection = get_connection(db_path)
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT *
+                FROM expenses
+                ORDER BY expense_date DESC, id DESC
+            """)
 
-    connection.execute(
-        "DELETE FROM expenses WHERE id = ?",
-        (expense_id,)
-    )
+            return cursor.fetchall()
 
-    connection.commit()
-    connection.close()
+
+def delete_expense(expense_id):
+    """Delete an expense using its ID."""
+
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM expenses WHERE id = %s",
+                (expense_id,)
+            )
